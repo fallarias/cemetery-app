@@ -92,10 +92,18 @@ class EmployeePageController extends Controller
         ]);
     }
 
-    public function store_new_record(Request $request){
+    public function store_new_record(Request $request)
+    {
+        $extras = collect($request->input('extra_deceased', []))
+            ->map(function ($row) {
+                $row['amount_due'] = str_replace(',', '', (string) ($row['amount_due'] ?? ''));
+                return $row;
+            })
+            ->all();
 
         $request->merge([
-            'amount_due' => str_replace(',', '', (string) $request->input('amount_due')),
+            'amount_due'     => str_replace(',', '', (string) $request->input('amount_due')),
+            'extra_deceased' => $extras,
         ]);
 
         $validated = $request->validate([
@@ -116,46 +124,91 @@ class EmployeePageController extends Controller
             'year_covered'    => $this->yearCoveredRules(),
             'amount_due'      => ['required', 'numeric'],
             'remarks'         => ['nullable', 'string'],
+
+            // extra deceased cards (each has its own OR number, payor and date of payment)
+            'extra_deceased'                   => ['nullable', 'array'],
+            'extra_deceased.*.or_number'       => ['required', 'string', 'regex:/^[0-9]+$/'],
+            'extra_deceased.*.name_of_payor'   => ['required', 'string'],
+            'extra_deceased.*.date_of_payment' => ['required', 'date'],
+            'extra_deceased.*.surname'         => ['required', 'string'],
+            'extra_deceased.*.givenname'       => ['required', 'string'],
+            'extra_deceased.*.middlename'      => ['nullable', 'string'],
+            'extra_deceased.*.suffix'          => ['nullable', 'string'],
+            'extra_deceased.*.rental_type'     => ['required', 'integer', 'exists:rentals,id'],
+            'extra_deceased.*.status'          => ['required', 'integer', 'exists:status,id'],
+            'extra_deceased.*.location'        => ['nullable', 'integer', 'exists:locations,id'],
+            'extra_deceased.*.date_of_death'   => ['nullable', 'date', 'before_or_equal:today'],
+            'extra_deceased.*.year_covered'    => $this->yearCoveredRules(),
+            'extra_deceased.*.amount_due'      => ['required', 'numeric'],
+            'extra_deceased.*.remarks'         => ['nullable', 'string'],
         ]);
 
         $user = Auth::id();
 
-        $rentalId   = $this->resolveLookup(Rental::class,   'rental_type', 'rental_type', $validated);
-        $statusId   = $this->resolveLookup(Status::class,   'status',      'status',      $validated);
-        $locationId = $this->resolveLookup(Location::class, 'location',    'location',    $validated);
+        DB::transaction(function () use ($validated, $user) {
+            // 1) main record
+            $this->createDeceased([
+                'name_of_payor'   => $validated['name_of_payor'],
+                'date_of_payment' => $validated['date_of_payment'],
+                'or_number'       => $validated['or_number'],
+                'surname'         => $validated['surname'],
+                'givenname'       => $validated['givenname'],
+                'middlename'      => $validated['middlename'] ?? null,
+                'suffix'          => $validated['suffix'] ?? null,
+                'rental_id'       => $this->resolveLookup(Rental::class,   'rental_type', 'rental_type', $validated),
+                'status_id'       => $this->resolveLookup(Status::class,   'status',      'status',      $validated),
+                'location_id'     => $this->resolveLookup(Location::class, 'location',    'location',    $validated),
+                'date_of_death'   => $validated['date_of_death'] ?? now()->toDateString(),
+                'year_covered'    => $validated['year_covered'],
+                'amount_due'      => $validated['amount_due'],
+            ], $validated['remarks'] ?? null, $user);
 
-        $new_record = Deseased::create([
-            'surname'           => $validated['surname'],
-            'givenname'         => $validated['givenname'],
-            'middlename'        => $validated['middlename'],
-            'suffix'            => $validated['suffix'],
-            'name_of_payor'     => $validated['name_of_payor'],
-            'date_of_payment'   => $validated['date_of_payment'],
-            'or_number'         => $validated['or_number'],
-            'rental_id'         => $rentalId,
-            'status_id'         => $statusId,
-            'location_id'       => $locationId,
-            'date_of_death'     => $validated['date_of_death']  ?? now()->toDateString(),
-            'year_covered'      => $validated['year_covered'],
-            'amount_due'        => $validated['amount_due'],
-            'user_id'           => $user,
-        ]);
+            // 2) extra records
+            foreach ($validated['extra_deceased'] ?? [] as $row) {
+                $this->createDeceased([
+                    'name_of_payor'   => $row['name_of_payor'],
+                    'date_of_payment' => $row['date_of_payment'],
+                    'or_number'       => $row['or_number'],
+                    'surname'         => $row['surname'],
+                    'givenname'       => $row['givenname'],
+                    'middlename'      => $row['middlename'] ?? null,
+                    'suffix'          => $row['suffix'] ?? null,
+                    'rental_id'       => (int) $row['rental_type'],
+                    'status_id'       => (int) $row['status'],
+                    'location_id'     => filled($row['location'] ?? null) ? (int) $row['location'] : null,
+                    'date_of_death'   => $row['date_of_death'] ?? now()->toDateString(),
+                    'year_covered'    => $row['year_covered'],
+                    'amount_due'      => $row['amount_due'],
+                ], $row['remarks'] ?? null, $user);
+            }
+        });
+
+        $count = 1 + count($validated['extra_deceased'] ?? []);
+
+        return redirect()->back()->with(
+            'success',
+            $count > 1 ? "{$count} new records have been added." : 'New Record has been added.'
+        );
+    }
+
+    private function createDeceased(array $data, ?string $remarkText, ?int $userId): Deseased
+    {
+        $record = Deseased::create($data + ['user_id' => $userId]);
 
         $remarks = Remarks::create([
-            'desease_id'    => $new_record->id,
-            'user_id'       => $user,
-            'remarks'       => $validated['remarks'],
-            'type'          => 'NEW RECORD',
+            'desease_id' => $record->id,
+            'user_id'    => $userId,
+            'remarks'    => $remarkText,
+            'type'       => 'NEW RECORD',
         ]);
 
         Logs::create([
-            'desease_id'    => $new_record->id,
-            'user_id'       => $user,
-            'remarks_id'    => $remarks->id,
+            'desease_id' => $record->id,
+            'user_id'    => $userId,
+            'remarks_id' => $remarks->id,
         ]);
 
-        return redirect()->back()->with('success', 'New Record has been added.');
-
+        return $record;
     }
 
     public function update_record(Request $request, int $id){

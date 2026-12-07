@@ -133,9 +133,14 @@
 
     const todayStr = todayStr_now()      // still used by :max="todayStr" in the template
 
-    // Every time the New Record dialog opens, set date of death to today
+    // Every time the New Record dialog opens: date of death + date of payment = today, no extra cards
     watch(dialog, (open) => {
-        if (open) add_deceased.date_of_death = todayStr_now()
+        if (open) {
+            const today = todayStr_now()
+            add_deceased.date_of_death   = today
+            add_deceased.date_of_payment = today
+            add_deceased.extra_deceased  = []
+        }
     })
 
     // ── Create Deseased form ───────────────────────────────────────────────────
@@ -154,6 +159,7 @@
         year_covered:       '',
         amount_due:         '',
         remarks:            '',
+        extra_deceased:     [],
     })
 
     // ── Edit Deseased Records ─────────────────────────────────────────────────────
@@ -275,6 +281,68 @@
     const cleanOrAdd    = makeDigitCleaner(add_deceased,          'or_number',    'OR number')
     const cleanOrEdit   = makeDigitCleaner(edit_deseased_records, 'or_number',    'OR number')
 
+    // ── Extra deceased cards ──────────────────────────────────────────────────
+    // Each card starts with the OR number / payor / date of payment from the main form.
+    // They stay editable per card. A card keeps following the main form until you edit that field on the card.
+    let extraKey = 0
+    const blankExtra = () => ({
+        _key:            ++extraKey,
+        _touched:        { or_number: false, name_of_payor: false, date_of_payment: false },
+        // copied from the main form, editable per card
+        or_number:       add_deceased.or_number,
+        name_of_payor:   add_deceased.name_of_payor,
+        date_of_payment: add_deceased.date_of_payment,
+        // deceased details
+        date_of_death:   todayStr_now(),
+        surname:         '',
+        givenname:       '',
+        middlename:      '',
+        suffix:          '',
+        rental_type:     '',
+        status:          '',
+        location:        '',
+        year_covered:    '',
+        amount_due:      '',
+        remarks:         '',
+    })
+
+    const addExtraDeceased    = () => add_deceased.extra_deceased.push(blankExtra())
+    const removeExtraDeceased = (i) => add_deceased.extra_deceased.splice(i, 1)
+
+    // Untouched cards follow the main form
+    watch(
+        () => [add_deceased.or_number, add_deceased.name_of_payor, add_deceased.date_of_payment],
+        ([orNo, payor, payDate]) => {
+            add_deceased.extra_deceased.forEach(row => {
+                if (!row._touched.or_number)       row.or_number       = orNo
+                if (!row._touched.name_of_payor)   row.name_of_payor   = payor
+                if (!row._touched.date_of_payment) row.date_of_payment = payDate
+            })
+        }
+    )
+
+    // Cleaners for the card fields (the shared ones also mark the field as edited)
+    const cleanExtraYear   = (row, e) => makeYearRangeCleaner(row)(e)
+    const cleanExtraAmount = (row, e) => makeAmountCleaner(row)(e)
+    const cleanExtraOr     = (row, e) => {
+        row._touched.or_number = true
+        makeDigitCleaner(row, 'or_number', 'OR number')(e)
+    }
+    const setExtraPayor = (row, v) => { row._touched.name_of_payor = true;   row.name_of_payor = v }
+    const setExtraDate  = (row, v) => { row._touched.date_of_payment = true; row.date_of_payment = v }
+
+    const extra_required = {
+        or_number:       'OR Number',
+        name_of_payor:   'Name of Payor',
+        date_of_payment: 'Date of Payment',
+        surname:         'Surname',
+        givenname:       'Given Name',
+        rental_type:     'Rental Type',
+        status:          'Status',
+        year_covered:    'Year Covered',
+        amount_due:      'Amount Due',
+    }
+
     // ── Edit Deseased Records ───────────────────────────────────────────────────
     const edit_record = (item) => {
         edit_deseased_records.id              = item.id
@@ -380,12 +448,30 @@
             })
         }
 
+        // Required fields on each extra deceased card
+        add_deceased.extra_deceased.forEach((row, i) => {
+            for (const [field, label] of Object.entries(extra_required)) {
+                if (String(row[field] ?? '').trim() === '') {
+                    errs.push({
+                        type: 'required', field,
+                        message: `Deceased #${i + 2}: ${label} is required`,
+                        sub: `Please enter the ${label.toLowerCase()} before saving.`,
+                    })
+                }
+            }
+        })
+
         if (errs.length) {
             form_errors.value = errs
             return
         }
 
-        const ruleErrs = validateRecord(add_deceased)
+        const ruleErrs = [
+            ...validateRecord(add_deceased),
+            ...add_deceased.extra_deceased.flatMap((row, i) =>
+                validateRecord(row).map(e => `Deceased #${i + 2}: ${e}`)
+            ),
+        ]
         if (ruleErrs.length) {
             showRuleAlert(ruleErrs)
             return
@@ -697,7 +783,7 @@
                                     <SelectInput class="vr-sel" v-model="add_deceased.rental_type" :bordered="false" @change="handleRentalChange">
                                         <option value="">Select Rental Type</option>
                                         <option v-for="c in $page.props.rental" :key="c.id" :value="c.id">{{ c.rental_type }}</option>
-                                        <option value="add_rental">ADD STATUS</option>
+                                        <option value="add_rental">ADD RENTAL TYPE</option>
                                     </SelectInput>
                                 </div>
                                 <v-text-field v-if="showNewRental" v-model="newRental" clearable placeholder="New Rental Type" variant="outlined"
@@ -781,6 +867,126 @@
                                 <label class="vr-label">Remarks (Optional)</label>
                                 <v-textarea clearable placeholder="Enter Remarks" variant="outlined"
                                     v-model="add_deceased.remarks" density="compact" class="vr-vfield" hide-details />
+                            </div>
+
+                            <!-- Extra deceased cards -->
+                            <div v-for="(row, i) in add_deceased.extra_deceased" :key="row._key" class="vr-col-full vr-extra-card">
+                                <div class="vr-extra-head">
+                                    <div>
+                                        <span class="vr-section-title">Deceased #{{ i + 2 }}</span>
+                                        <p class="vr-extra-hint">Pre-filled from the main form. You can change them for this deceased.</p>
+                                    </div>
+                                    <button type="button" class="vr-remove-btn" @click="removeExtraDeceased(i)">
+                                        <v-icon size="14">mdi-close</v-icon>
+                                    </button>
+                                </div>
+
+                                <div class="vr-form-grid">
+                                    <!-- Same layout as the main form -->
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Date of Death<span class="vr-req">*</span></label>
+                                        <v-text-field type="date" :max="todayStr" clearable variant="outlined"
+                                            v-model="row.date_of_death" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">OR Number<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Enter OR Number" variant="outlined"
+                                            :model-value="row.or_number" @input="cleanExtraOr(row, $event)"
+                                            inputmode="numeric" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Surname<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Dela Cruz" variant="outlined"
+                                            v-model="row.surname" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Rental Type<span class="vr-req">*</span></label>
+                                        <div class="vr-select-shell">
+                                            <SelectInput class="vr-sel" v-model="row.rental_type" :bordered="false">
+                                                <option value="">Select Rental Type</option>
+                                                <option v-for="c in $page.props.rental" :key="c.id" :value="c.id">{{ c.rental_type }}</option>
+                                            </SelectInput>
+                                        </div>
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Given Name<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Juan" variant="outlined"
+                                            v-model="row.givenname" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Status<span class="vr-req">*</span></label>
+                                        <div class="vr-select-shell">
+                                            <SelectInput class="vr-sel" v-model="row.status" :bordered="false">
+                                                <option value="">Select Status</option>
+                                                <option v-for="c in $page.props.status" :key="c.id" :value="c.id">{{ c.status }}</option>
+                                            </SelectInput>
+                                        </div>
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Middle Name</label>
+                                        <v-text-field clearable placeholder="Alicia" variant="outlined"
+                                            v-model="row.middlename" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Year Covered<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Ex. 2026 or 2023 - 2026" variant="outlined"
+                                            :model-value="row.year_covered" @input="cleanExtraYear(row, $event)"
+                                            maxlength="11" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Suffix (Optional)</label>
+                                        <v-text-field clearable placeholder="Jr., Sr., II, III, IV, V" variant="outlined"
+                                            v-model="row.suffix" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Amount Due<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Enter Amount Due" variant="outlined"
+                                            :model-value="formatAmountInput(row.amount_due)" @input="cleanExtraAmount(row, $event)"
+                                            @click:clear="row.amount_due = ''"
+                                            inputmode="decimal" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Name of Payor<span class="vr-req">*</span></label>
+                                        <v-text-field clearable placeholder="Enter Name of Payor" variant="outlined"
+                                            :model-value="row.name_of_payor" @update:model-value="setExtraPayor(row, $event)"
+                                            density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Date of Payment<span class="vr-req">*</span></label>
+                                        <v-text-field type="date" clearable variant="outlined"
+                                            :model-value="row.date_of_payment" @update:model-value="setExtraDate(row, $event)"
+                                            density="compact" class="vr-vfield" hide-details />
+                                    </div>
+
+                                    <div class="vr-field-group">
+                                        <label class="vr-label">Location (optional)</label>
+                                        <div class="vr-select-shell">
+                                            <SelectInput class="vr-sel" v-model="row.location" :bordered="false">
+                                                <option value="">Select Location</option>
+                                                <option v-for="c in $page.props.location" :key="c.id" :value="c.id">{{ c.location }}</option>
+                                            </SelectInput>
+                                        </div>
+                                    </div>
+
+                                    <div class="vr-field-group vr-col-full">
+                                        <label class="vr-label">Remarks (Optional)</label>
+                                        <v-textarea clearable placeholder="Enter Remarks" variant="outlined"
+                                            v-model="row.remarks" density="compact" class="vr-vfield" hide-details />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Add Deceased button -->
+                            <div class="vr-col-full">
+                                <button type="button" class="vr-add-btn" @click="addExtraDeceased">
+                                    <v-icon size="14">mdi-plus</v-icon>
+                                    Add Deceased
+                                </button>
                             </div>
                         </div>
 
@@ -1002,6 +1208,19 @@
         --tw-ring-offset-shadow: 0 0 #0000 !important;
         background-color: transparent !important;
     }
+
+    .vr-extra-card {
+        background: #f7fbf8;
+        border: 1px solid #eaf3ec;
+        border-radius: 14px;
+        padding: 16px 16px 0;
+        margin-bottom: 20px;
+    }
+    .vr-extra-head {
+        display: flex; align-items: flex-start; justify-content: space-between;
+        margin-bottom: 14px;
+    }
+    .vr-extra-hint { font-size: .72rem; color: #7a9e87; margin-top: 2px; }
 
 </style>
 
